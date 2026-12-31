@@ -1,0 +1,26 @@
+package com.transactionplatform.banking.controller;
+
+import com.transactionplatform.banking.dto.AccountResponse;
+import com.transactionplatform.banking.service.AccountService;
+
+import org.springframework.web.bind.annotation.*;
+
+import java.util.UUID;
+
+@RestController
+@RequestMapping("/accounts")
+public class AccountController {
+
+    private final AccountService accountService;
+
+    public AccountController(AccountService accountService) {
+        this.accountService = accountService;
+    }
+
+    @GetMapping("/{id}")
+    public AccountResponse getAccount(
+            @PathVariable("id") UUID id) {
+
+        return accountService.getAccount(id);
+    }
+}
