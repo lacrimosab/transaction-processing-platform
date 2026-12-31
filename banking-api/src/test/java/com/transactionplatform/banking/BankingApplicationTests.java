@@ -14,6 +14,24 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.utility.MountableFile;
 
+import com.transactionplatform.banking.entity.Account;
+import com.transactionplatform.banking.entity.BankUser;
+import com.transactionplatform.banking.repository.AccountRepository;
+import com.transactionplatform.banking.repository.BankUserRepository;
+import com.jayway.jsonpath.JsonPath;
+
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 @Testcontainers
@@ -53,6 +71,34 @@ class BankingApplicationTests {
     @Autowired
     private JdbcTemplate jdbcTemplate;
 
+    @Autowired
+    private BankUserRepository userRepository;
+
+    @Autowired
+    private AccountRepository accountRepository;
+
+    @LocalServerPort
+    private int port;
+
+    private final HttpClient httpClient = HttpClient.newBuilder()
+        .connectTimeout(Duration.ofSeconds(5))
+        .build();
+
+    private HttpResponse<String> get(String path) throws Exception {
+
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create("http://127.0.0.1:" + port + path))
+                .timeout(Duration.ofSeconds(10))
+                .GET()
+                .build();
+
+        return httpClient.send(
+                request,
+                HttpResponse.BodyHandlers.ofString()
+        );
+    }
+
+
     @Test
     void databaseMigrationsAndPermissionsAreCorrect() {
 
@@ -87,5 +133,96 @@ class BankingApplicationTests {
 
         assertEquals(Boolean.FALSE, aiCanReadAccounts);
         assertEquals(Boolean.FALSE, aiCanUpdateAccounts);
+    }
+    @Test
+        void existingAccountReturns200() throws Exception {
+
+        String email = "test-" + UUID.randomUUID() + "@example.test";
+
+        String passwordHash = new BCryptPasswordEncoder()
+                .encode("integration-test-password");
+
+        BankUser user = userRepository.save(
+                new BankUser(email, passwordHash)
+        );
+
+        Account account = accountRepository.save(
+                new Account(user, 50_000)
+        );
+
+        HttpResponse<String> response =
+                get("/accounts/" + account.getId());
+
+        assertEquals(200, response.statusCode());
+
+        Map<String, Object> body =
+                JsonPath.parse(response.body()).read("$");
+
+        assertEquals(account.getId().toString(), body.get("id"));
+
+        assertEquals(
+                50_000L,
+                ((Number) body.get("balanceCents")).longValue()
+        );
+
+        assertEquals("EUR", body.get("currency"));
+
+        assertNotNull(body.get("createdAt"));
+
+        assertEquals(
+                Set.of("id", "balanceCents", "currency", "createdAt"),
+                body.keySet()
+        );
+    }
+
+    @Test
+        void nonexistentAccountReturns404() throws Exception {
+
+        UUID unknownId = UUID.randomUUID();
+
+        HttpResponse<String> response =
+                get("/accounts/" + unknownId);
+
+        assertEquals(404, response.statusCode());
+
+        String title = JsonPath.read(response.body(), "$.title");
+
+        assertEquals("Account not found", title);
+    }
+
+    @Test
+        void malformedAccountIdReturns400() throws Exception {
+
+        HttpResponse<String> response =
+                get("/accounts/invalid-id");
+
+        assertEquals(400, response.statusCode());
+    }
+
+    @Test
+        void healthEndpointReturnsUp() throws Exception {
+
+        HttpResponse<String> response =
+                get("/actuator/health");
+
+        assertEquals(200, response.statusCode());
+
+        String status = JsonPath.read(response.body(), "$.status");
+
+        assertEquals("UP", status);
+    }
+
+    @Test
+        void openApiContainsAccountEndpoint() throws Exception {
+
+        HttpResponse<String> response =
+                get("/v3/api-docs");
+
+        assertEquals(200, response.statusCode());
+
+        Map<String, Object> paths =
+                JsonPath.parse(response.body()).read("$.paths");
+
+        assertTrue(paths.containsKey("/accounts/{id}"));
     }
 }
