@@ -6,6 +6,7 @@ import com.transactionplatform.banking.service.AccountService;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.UUID;
+import java.security.Principal;
 
 @RestController
 @RequestMapping("/accounts")
@@ -19,8 +20,12 @@ public class AccountController {
 
     @GetMapping("/{id}")
     public AccountResponse getAccount(
-            @PathVariable("id") UUID id) {
+            @PathVariable("id") UUID id,
+            Principal principal) {
 
-        return accountService.getAccount(id);
+        return accountService.getAccount(
+                id,
+                principal.getName()
+        );
     }
 }
