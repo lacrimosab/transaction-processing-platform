@@ -20,9 +20,15 @@ public class AccountService {
     }
 
     @Transactional(readOnly = true)
-    public AccountResponse getAccount(UUID accountId) {
+    public AccountResponse getAccount(
+            UUID accountId,
+            String authenticatedEmail) {
 
-        Account account = accountRepository.findById(accountId)
+        Account account = accountRepository
+                .findByIdAndOwner_Email(
+                        accountId,
+                        authenticatedEmail
+                )
                 .orElseThrow(() ->
                         new AccountNotFoundException(accountId));
 

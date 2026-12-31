@@ -21,7 +21,7 @@ import com.transactionplatform.banking.repository.BankUserRepository;
 import com.jayway.jsonpath.JsonPath;
 
 import org.springframework.boot.test.web.server.LocalServerPort;
-import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.security.crypto.password.PasswordEncoder;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -31,6 +31,8 @@ import java.time.Duration;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -72,6 +74,12 @@ class BankingApplicationTests {
     private JdbcTemplate jdbcTemplate;
 
     @Autowired
+    private PasswordEncoder passwordEncoder;
+
+    private static final String TEST_USER_PASSWORD =
+        "integration-test-user-password";
+
+    @Autowired
     private BankUserRepository userRepository;
 
     @Autowired
@@ -84,20 +92,56 @@ class BankingApplicationTests {
         .connectTimeout(Duration.ofSeconds(5))
         .build();
 
-    private HttpResponse<String> get(String path) throws Exception {
+    private HttpResponse<String> get(String path)
+                throws Exception {
 
-        HttpRequest request = HttpRequest.newBuilder()
-                .uri(URI.create("http://127.0.0.1:" + port + path))
-                .timeout(Duration.ofSeconds(10))
-                .GET()
-                .build();
+        return get(path, null, null);
+        }
+
+        private HttpResponse<String> get(
+                String path,
+                String email,
+                String password) throws Exception {
+
+        HttpRequest.Builder builder = HttpRequest.newBuilder()
+                .uri(URI.create(
+                        "http://127.0.0.1:" + port + path))
+                .timeout(Duration.ofSeconds(10));
+
+        if (email != null && password != null) {
+
+                String credentials = email + ":" + password;
+
+                String encodedCredentials = Base64
+                        .getEncoder()
+                        .encodeToString(
+                                credentials.getBytes(StandardCharsets.UTF_8)
+                        );
+
+                builder.header(
+                        "Authorization",
+                        "Basic " + encodedCredentials
+                );
+        }
 
         return httpClient.send(
-                request,
+                builder.GET().build(),
                 HttpResponse.BodyHandlers.ofString()
         );
     }
 
+    private BankUser createTestUser() {
+
+        String email =
+                "test-" + UUID.randomUUID() + "@example.test";
+
+        String passwordHash =
+                passwordEncoder.encode(TEST_USER_PASSWORD);
+
+        return userRepository.save(
+                new BankUser(email, passwordHash)
+        );
+    }
 
     @Test
     void databaseMigrationsAndPermissionsAreCorrect() {
@@ -137,21 +181,17 @@ class BankingApplicationTests {
     @Test
         void existingAccountReturns200() throws Exception {
 
-        String email = "test-" + UUID.randomUUID() + "@example.test";
-
-        String passwordHash = new BCryptPasswordEncoder()
-                .encode("integration-test-password");
-
-        BankUser user = userRepository.save(
-                new BankUser(email, passwordHash)
-        );
+        BankUser user = createTestUser();
 
         Account account = accountRepository.save(
                 new Account(user, 50_000)
         );
 
-        HttpResponse<String> response =
-                get("/accounts/" + account.getId());
+        HttpResponse<String> response = get(
+                "/accounts/" + account.getId(),
+                user.getEmail(),
+                TEST_USER_PASSWORD
+        );
 
         assertEquals(200, response.statusCode());
 
@@ -178,10 +218,15 @@ class BankingApplicationTests {
     @Test
         void nonexistentAccountReturns404() throws Exception {
 
+        BankUser user = createTestUser();
+
         UUID unknownId = UUID.randomUUID();
 
-        HttpResponse<String> response =
-                get("/accounts/" + unknownId);
+        HttpResponse<String> response = get(
+                "/accounts/" + unknownId,
+                user.getEmail(),
+                TEST_USER_PASSWORD
+        );
 
         assertEquals(404, response.statusCode());
 
@@ -193,8 +238,13 @@ class BankingApplicationTests {
     @Test
         void malformedAccountIdReturns400() throws Exception {
 
-        HttpResponse<String> response =
-                get("/accounts/invalid-id");
+        BankUser user = createTestUser();
+
+        HttpResponse<String> response = get(
+                "/accounts/invalid-id",
+                user.getEmail(),
+                TEST_USER_PASSWORD
+        );
 
         assertEquals(400, response.statusCode());
     }
