@@ -60,3 +60,4 @@ public class DemoDataSeeder implements ApplicationRunner {
         }
     }
 }
+
