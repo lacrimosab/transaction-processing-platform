@@ -37,7 +37,16 @@ import java.time.Duration;
 import java.util.Map;
 import java.util.Set;
 import java.util.List;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.Locale;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import jakarta.validation.Validator;
@@ -282,6 +291,194 @@ class BankingApplicationTests {
                 .findByAccount_IdOrderByCreatedAtDesc(
                         fixture.target().getId())
                 .isEmpty());
+    }
+
+    private record BatchResult(
+                List<HttpResponse<String>> responses,
+                int workers,
+                long elapsedNanos
+    ) {}
+
+    private BatchResult runConcurrently(
+                List<Callable<HttpResponse<String>>> requests,
+                int maxWorkers) throws Exception {
+
+        int workers = Math.min(requests.size(), maxWorkers);
+
+        ExecutorService executor =
+                Executors.newFixedThreadPool(workers);
+
+        CountDownLatch ready = new CountDownLatch(workers);
+        CountDownLatch start = new CountDownLatch(1);
+
+        List<Future<HttpResponse<String>>> futures =
+                new ArrayList<>();
+
+        try {
+                for (Callable<HttpResponse<String>> request : requests) {
+
+                futures.add(executor.submit(() -> {
+
+                        ready.countDown();
+
+                        if (!start.await(10, TimeUnit.SECONDS)) {
+                        throw new IllegalStateException(
+                                "Timed out waiting for start signal");
+                        }
+
+                        return request.call();
+                }));
+                }
+
+                assertTrue(
+                        ready.await(10, TimeUnit.SECONDS),
+                        "Workers did not become ready in time"
+                );
+
+                long startTime = System.nanoTime();
+
+                start.countDown();
+
+                List<HttpResponse<String>> responses =
+                        new ArrayList<>();
+
+                for (Future<HttpResponse<String>> future : futures) {
+
+                responses.add(
+                        future.get(30, TimeUnit.SECONDS)
+                );
+                }
+
+                long elapsed = System.nanoTime() - startTime;
+
+                return new BatchResult(
+                        responses,
+                        workers,
+                        elapsed
+                );
+
+        } finally {
+                start.countDown();
+                executor.shutdownNow();
+        }
+    }
+
+    private long countStatus(BatchResult batch, int statusCode) {
+
+        return batch.responses().stream()
+                .filter(response ->
+                        response.statusCode() == statusCode)
+                .count();
+    }
+
+    private void reportBatch(String name, BatchResult batch) {
+
+        long completed = countStatus(batch, 201);
+        long rejected = countStatus(batch, 409);
+
+        long unexpected = batch.responses().size()
+                - completed
+                - rejected;
+
+        double seconds = batch.elapsedNanos()
+                / 1_000_000_000.0;
+
+        double throughput = batch.responses().size() / seconds;
+
+        System.out.printf(
+                Locale.ROOT,
+                """
+                %n[%s]
+                Requests: %d
+                Workers: %d
+                Completed: %d
+                Rejected: %d
+                Unexpected responses: %d
+                Elapsed: %.3f seconds
+                Throughput: %.2f requests/second%n
+                """,
+                name,
+                batch.responses().size(),
+                batch.workers(),
+                completed,
+                rejected,
+                unexpected,
+                seconds,
+                throughput
+        );
+    }
+
+    private void assertAccountReconciled(UUID accountId) {
+
+        Account account = accountRepository
+                .findById(accountId)
+                .orElseThrow();
+
+        List<LedgerEntry> entries = ledgerEntryRepository
+                .findByAccount_IdOrderByCreatedAtDesc(accountId);
+
+        long ledgerMovement = entries.stream()
+                .mapToLong(LedgerEntry::getAmountCents)
+                .sum();
+
+        long expectedBalance =
+                account.getOpeningBalanceCents()
+                + ledgerMovement;
+
+        assertEquals(
+                expectedBalance,
+                account.getBalanceCents()
+        );
+
+        assertTrue(account.getBalanceCents() >= 0);
+    }
+
+    private void assertBalancedCompletedTransfers(
+                BatchResult batch,
+                long amountCents) {
+
+        Set<UUID> transferIds = new HashSet<>();
+
+        for (HttpResponse<String> response : batch.responses()) {
+
+                if (response.statusCode() != 201) {
+                continue;
+                }
+
+                String id = JsonPath.read(response.body(), "$.id");
+
+                UUID transferId = UUID.fromString(id);
+
+                assertTrue(
+                        transferIds.add(transferId),
+                        "Unexpected duplicate transfer ID"
+                );
+
+                Transfer transfer = transferRepository
+                        .findById(transferId)
+                        .orElseThrow();
+
+                assertEquals(
+                        TransferStatus.COMPLETED,
+                        transfer.getStatus()
+                );
+
+                List<LedgerEntry> entries =
+                        ledgerEntryRepository.findByTransfer_Id(
+                                transferId);
+
+                assertEquals(2, entries.size());
+
+                List<Long> amounts = entries.stream()
+                        .map(LedgerEntry::getAmountCents)
+                        .sorted()
+                        .toList();
+
+                assertEquals(
+                        List.of(-amountCents, amountCents),
+                        amounts
+                );
+        }
     }
 
     @Test
