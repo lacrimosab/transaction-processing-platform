@@ -275,4 +275,70 @@ class BankingApplicationTests {
 
         assertTrue(paths.containsKey("/accounts/{id}"));
     }
+
+    @Test
+        void requestWithoutCredentialsReturns401() throws Exception {
+
+        BankUser owner = createTestUser();
+
+        Account account = accountRepository.save(
+                new Account(owner, 50_000)
+        );
+
+        HttpResponse<String> response =
+                get("/accounts/" + account.getId());
+
+        assertEquals(401, response.statusCode());
+    }
+
+    @Test
+        void incorrectPasswordReturns401() throws Exception {
+
+        BankUser owner = createTestUser();
+
+        Account account = accountRepository.save(
+                new Account(owner, 50_000)
+        );
+
+        HttpResponse<String> response = get(
+                "/accounts/" + account.getId(),
+                owner.getEmail(),
+                "incorrect-password"
+        );
+
+        assertEquals(401, response.statusCode());
+    }
+
+    @Test
+        void unknownUserReturns401() throws Exception {
+
+        HttpResponse<String> response = get(
+                "/accounts/" + UUID.randomUUID(),
+                "unknown@example.test",
+                TEST_USER_PASSWORD
+        );
+
+        assertEquals(401, response.statusCode());
+    }
+
+    @Test
+        void userCannotAccessAnotherUsersAccount() throws Exception {
+
+        BankUser owner = createTestUser();
+
+        BankUser anotherUser = createTestUser();
+
+        Account account = accountRepository.save(
+                new Account(owner, 50_000)
+        );
+
+        HttpResponse<String> response = get(
+                "/accounts/" + account.getId(),
+                anotherUser.getEmail(),
+                TEST_USER_PASSWORD
+        );
+
+        assertEquals(404, response.statusCode());
+    }
+
 }
