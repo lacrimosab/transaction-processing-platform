@@ -21,4 +21,32 @@ public class ApiExceptionHandler {
 
         return problem;
     }
+
+    @ExceptionHandler(TransferConflictException.class)
+    public ProblemDetail handleTransferConflict(
+            TransferConflictException exception) {
+
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(
+                HttpStatus.CONFLICT,
+                exception.getMessage()
+        );
+
+        problem.setTitle("Transfer conflict");
+
+        return problem;
+    }
+
+    @ExceptionHandler(TransferNotFoundException.class)
+    public ProblemDetail handleTransferNotFound(
+            TransferNotFoundException exception) {
+
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(
+                HttpStatus.NOT_FOUND,
+                exception.getMessage()
+        );
+
+        problem.setTitle("Transfer not found");
+
+        return problem;
+    }
 }
