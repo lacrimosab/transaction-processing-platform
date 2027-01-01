@@ -1051,4 +1051,208 @@ class BankingApplicationTests {
                         .size()
         );
     }
+
+    @Test
+        void concurrentWithdrawalsCannotOverspend()
+                throws Exception {
+
+        TransferFixture fixture = createTransferFixture(
+                10_000, 0
+        );
+
+        int requestCount = 20;
+        long amountCents = 1_000;
+
+        List<Callable<HttpResponse<String>>> requests =
+                new ArrayList<>();
+
+        for (int i = 0; i < requestCount; i++) {
+
+                String key = UUID.randomUUID().toString();
+
+                requests.add(() -> postTransfer(
+                        fixture.source().getId(),
+                        fixture.target().getId(),
+                        amountCents,
+                        key,
+                        fixture.sender().getEmail()
+                ));
+        }
+
+        BatchResult batch = runConcurrently(requests, 10);
+
+        reportBatch("Concurrent withdrawals", batch);
+
+        assertEquals(10L, countStatus(batch, 201));
+        assertEquals(10L, countStatus(batch, 409));
+
+        assertEquals(
+                0L,
+                balance(fixture.source().getId())
+        );
+
+        assertEquals(
+                10_000L,
+                balance(fixture.target().getId())
+        );
+
+        Long storedTransfers = jdbcTemplate.queryForObject(
+                """
+                SELECT COUNT(*)
+                FROM banking.transfers
+                WHERE source_account_id = ?
+                """,
+                Long.class,
+                fixture.source().getId()
+        );
+
+        assertEquals(10L, storedTransfers.longValue());
+
+        assertBalancedCompletedTransfers(batch, amountCents);
+
+        assertAccountReconciled(fixture.source().getId());
+        assertAccountReconciled(fixture.target().getId());
+    }
+
+    @Test
+        void concurrentTransfersToDifferentRecipients()
+                throws Exception {
+
+        TransferFixture fixture = createTransferFixture(
+                10_000, 0
+        );
+
+        BankUser thirdUser = createTestUser();
+
+        Account secondTarget = accountRepository.save(
+                new Account(thirdUser, 0)
+        );
+
+        long amountCents = 1_000;
+
+        List<Callable<HttpResponse<String>>> requests =
+                new ArrayList<>();
+
+        for (int i = 0; i < 20; i++) {
+
+                UUID targetId = i % 2 == 0
+                        ? fixture.target().getId()
+                        : secondTarget.getId();
+
+                String key = UUID.randomUUID().toString();
+
+                requests.add(() -> postTransfer(
+                        fixture.source().getId(),
+                        targetId,
+                        amountCents,
+                        key,
+                        fixture.sender().getEmail()
+                ));
+        }
+
+        BatchResult batch = runConcurrently(requests, 10);
+
+        reportBatch("Multiple recipients", batch);
+
+        assertEquals(10L, countStatus(batch, 201));
+        assertEquals(10L, countStatus(batch, 409));
+
+        long sourceBalance =
+                balance(fixture.source().getId());
+
+        long firstTargetBalance =
+                balance(fixture.target().getId());
+
+        long secondTargetBalance =
+                balance(secondTarget.getId());
+
+        assertEquals(0L, sourceBalance);
+
+        assertEquals(
+                10_000L,
+                sourceBalance
+                        + firstTargetBalance
+                        + secondTargetBalance
+        );
+
+        assertBalancedCompletedTransfers(batch, amountCents);
+
+        assertAccountReconciled(fixture.source().getId());
+        assertAccountReconciled(fixture.target().getId());
+        assertAccountReconciled(secondTarget.getId());
+    }
+
+    @Test
+        void oppositeDirectionTransfersCompleteWithoutDeadlock()
+                throws Exception {
+
+        TransferFixture fixture = createTransferFixture(
+                10_000, 10_000
+        );
+
+        long amountCents = 100;
+
+        List<Callable<HttpResponse<String>>> requests =
+                new ArrayList<>();
+
+        for (int i = 0; i < 20; i++) {
+
+                String forwardKey = UUID.randomUUID().toString();
+                String reverseKey = UUID.randomUUID().toString();
+
+                requests.add(() -> postTransfer(
+                        fixture.source().getId(),
+                        fixture.target().getId(),
+                        amountCents,
+                        forwardKey,
+                        fixture.sender().getEmail()
+                ));
+
+                requests.add(() -> postTransfer(
+                        fixture.target().getId(),
+                        fixture.source().getId(),
+                        amountCents,
+                        reverseKey,
+                        fixture.recipient().getEmail()
+                ));
+        }
+
+        BatchResult batch = runConcurrently(requests, 10);
+
+        reportBatch("Opposite-direction transfers", batch);
+
+        assertEquals(40L, countStatus(batch, 201));
+        assertEquals(0L, countStatus(batch, 409));
+
+        assertEquals(
+                10_000L,
+                balance(fixture.source().getId())
+        );
+
+        assertEquals(
+                10_000L,
+                balance(fixture.target().getId())
+        );
+
+        assertEquals(
+                40,
+                ledgerEntryRepository
+                        .findByAccount_IdOrderByCreatedAtDesc(
+                                fixture.source().getId())
+                        .size()
+        );
+
+        assertEquals(
+                40,
+                ledgerEntryRepository
+                        .findByAccount_IdOrderByCreatedAtDesc(
+                                fixture.target().getId())
+                        .size()
+        );
+
+        assertBalancedCompletedTransfers(batch, amountCents);
+
+        assertAccountReconciled(fixture.source().getId());
+        assertAccountReconciled(fixture.target().getId());
+    }
 }
