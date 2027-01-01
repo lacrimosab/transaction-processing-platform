@@ -146,4 +146,14 @@ public class Transfer {
     public Instant getCreatedAt() {
         return createdAt;
     }
+
+    public void markCompleted() {
+
+        if (status != TransferStatus.PENDING) {
+            throw new IllegalStateException(
+                    "Only pending transfers can be completed");
+        }
+
+        status = TransferStatus.COMPLETED;
+    }
 }

@@ -6,6 +6,8 @@ import java.time.Instant;
 import java.util.Objects;
 import java.util.UUID;
 
+import com.transactionplatform.banking.exception.TransferConflictException;
+
 @Entity
 @Table(name = "accounts", schema = "banking")
 public class Account {
@@ -68,5 +70,38 @@ public class Account {
 
     public Instant getCreatedAt() {
         return createdAt;
+    }
+
+    public void debit(long amountCents) {
+
+        if (amountCents <= 0) {
+            throw new IllegalArgumentException(
+                    "Debit amount must be positive");
+        }
+
+        if (balanceCents < amountCents) {
+            throw new TransferConflictException(
+                    "Insufficient funds");
+        }
+
+        balanceCents -= amountCents;
+    }
+
+    public void credit(long amountCents) {
+
+        if (amountCents <= 0) {
+            throw new IllegalArgumentException(
+                    "Credit amount must be positive");
+        }
+
+        try {
+            balanceCents = Math.addExact(
+                    balanceCents,
+                    amountCents
+            );
+        } catch (ArithmeticException exception) {
+            throw new TransferConflictException(
+                    "Destination balance limit exceeded");
+        }
     }
 }
