@@ -36,10 +36,12 @@ import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.Map;
 import java.util.Set;
+import java.util.List;
 import java.util.UUID;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import jakarta.validation.Validator;
+
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -157,6 +159,129 @@ class BankingApplicationTests {
         return userRepository.save(
                 new BankUser(email, passwordHash)
         );
+    }
+
+    private record TransferFixture(
+                BankUser sender,
+                BankUser recipient,
+                Account source,
+                Account target
+    ) {}
+
+    private TransferFixture createTransferFixture(
+                long sourceBalance,
+                long targetBalance) {
+
+        BankUser sender = createTestUser();
+        BankUser recipient = createTestUser();
+
+        Account source = accountRepository.save(
+                new Account(sender, sourceBalance)
+        );
+
+        Account target = accountRepository.save(
+                new Account(recipient, targetBalance)
+        );
+
+        return new TransferFixture(
+                sender,
+                recipient,
+                source,
+                target
+        );
+    }
+
+    private long balance(UUID accountId) {
+
+        return accountRepository.findById(accountId)
+                .orElseThrow()
+                .getBalanceCents();
+    }
+
+    private HttpResponse<String> postTransfer(
+                UUID sourceId,
+                UUID targetId,
+                long amountCents,
+                String idempotencyKey,
+                String email) throws Exception {
+
+        String body = """
+                {
+                        "sourceAccountId": "%s",
+                        "targetAccountId": "%s",
+                        "amountCents": %d
+                }
+                """.formatted(sourceId, targetId, amountCents);
+
+        HttpRequest.Builder builder = HttpRequest.newBuilder()
+                .uri(URI.create(
+                        "http://127.0.0.1:" + port + "/transfers"))
+                .timeout(Duration.ofSeconds(10))
+                .header("Content-Type", "application/json");
+
+        if (idempotencyKey != null) {
+                builder.header("Idempotency-Key", idempotencyKey);
+        }
+
+        if (email != null) {
+
+                String credentials = email + ":" + TEST_USER_PASSWORD;
+
+                String encodedCredentials = Base64
+                        .getEncoder()
+                        .encodeToString(
+                                credentials.getBytes(StandardCharsets.UTF_8)
+                        );
+
+                builder.header(
+                        "Authorization",
+                        "Basic " + encodedCredentials
+                );
+        }
+
+        return httpClient.send(
+                builder.POST(
+                        HttpRequest.BodyPublishers.ofString(body)
+                ).build(),
+                HttpResponse.BodyHandlers.ofString()
+        );
+    }
+
+    private void assertNoTransferEffects(
+                TransferFixture fixture,
+                String key,
+                long expectedSourceBalance,
+                long expectedTargetBalance) {
+
+        assertEquals(
+                expectedSourceBalance,
+                balance(fixture.source().getId())
+        );
+
+        assertEquals(
+                expectedTargetBalance,
+                balance(fixture.target().getId())
+        );
+
+        assertTrue(transferRepository
+                .findByRequestedBy_IdAndIdempotencyKey(
+                        fixture.sender().getId(), key)
+                .isEmpty());
+
+        assertTrue(transferRepository
+                .findByRequestedBy_IdAndIdempotencyKey(
+                        fixture.recipient().getId(), key)
+                .isEmpty());
+
+        assertTrue(ledgerEntryRepository
+                .findByAccount_IdOrderByCreatedAtDesc(
+                        fixture.source().getId())
+                .isEmpty());
+
+        assertTrue(ledgerEntryRepository
+                .findByAccount_IdOrderByCreatedAtDesc(
+                        fixture.target().getId())
+                .isEmpty());
     }
 
     @Test
@@ -478,5 +603,255 @@ class BankingApplicationTests {
         );
 
         assertFalse(validator.validate(request).isEmpty());
+    }
+
+    @Test
+        void successfulTransferPreservesMoneyAndBalancesLedger()
+                throws Exception {
+
+        TransferFixture fixture = createTransferFixture(
+                50_000, 30_000);
+
+        String key = UUID.randomUUID().toString();
+
+        HttpResponse<String> response = postTransfer(
+                fixture.source().getId(),
+                fixture.target().getId(),
+                10_000,
+                key,
+                fixture.sender().getEmail()
+        );
+
+        assertEquals(201, response.statusCode());
+
+        String status = JsonPath.read(response.body(), "$.status");
+        String id = JsonPath.read(response.body(), "$.id");
+
+        assertEquals("COMPLETED", status);
+
+        UUID transferId = UUID.fromString(id);
+
+        long sourceBalance = balance(fixture.source().getId());
+        long targetBalance = balance(fixture.target().getId());
+
+        assertEquals(40_000L, sourceBalance);
+        assertEquals(40_000L, targetBalance);
+
+        // Total money must be conserved.
+        assertEquals(80_000L, sourceBalance + targetBalance);
+
+        List<LedgerEntry> entries =
+                ledgerEntryRepository.findByTransfer_Id(transferId);
+
+        assertEquals(2, entries.size());
+
+        long netMovement = entries.stream()
+                .mapToLong(LedgerEntry::getAmountCents)
+                .sum();
+
+        assertEquals(0L, netMovement);
+
+        assertEquals(
+                -10_000L,
+                ledgerEntryRepository
+                        .findByAccount_IdOrderByCreatedAtDesc(
+                                fixture.source().getId())
+                        .getFirst()
+                        .getAmountCents()
+        );
+
+        assertEquals(
+                10_000L,
+                ledgerEntryRepository
+                        .findByAccount_IdOrderByCreatedAtDesc(
+                                fixture.target().getId())
+                        .getFirst()
+                        .getAmountCents()
+        );
+
+        assertEquals(200, get(
+                "/transfers/" + transferId,
+                fixture.sender().getEmail(),
+                TEST_USER_PASSWORD
+        ).statusCode());
+
+        assertEquals(404, get(
+                "/transfers/" + transferId,
+                fixture.recipient().getEmail(),
+                TEST_USER_PASSWORD
+        ).statusCode());
+    }
+
+    @Test
+    void insufficientFundsRollsBackTransfer() throws Exception {
+
+        TransferFixture fixture = createTransferFixture(
+                50_000, 30_000);
+
+        String key = UUID.randomUUID().toString();
+
+        HttpResponse<String> response = postTransfer(
+                fixture.source().getId(),
+                fixture.target().getId(),
+                60_000,
+                key,
+                fixture.sender().getEmail()
+        );
+
+        assertEquals(409, response.statusCode());
+
+        assertNoTransferEffects(
+                fixture, key, 50_000, 30_000);
+    }
+
+    @Test
+    void destinationOverflowRollsBackDebitAndTransfer()
+                throws Exception {
+
+        TransferFixture fixture = createTransferFixture(
+                50_000, Long.MAX_VALUE);
+
+        String key = UUID.randomUUID().toString();
+
+        HttpResponse<String> response = postTransfer(
+                fixture.source().getId(),
+                fixture.target().getId(),
+                1,
+                key,
+                fixture.sender().getEmail()
+        );
+
+        assertEquals(409, response.statusCode());
+
+        assertNoTransferEffects(
+                fixture, key, 50_000, Long.MAX_VALUE);
+    }
+
+    @Test
+    void userCannotTransferFromAnotherUsersAccount()
+                throws Exception {
+
+        TransferFixture fixture = createTransferFixture(
+                50_000, 30_000);
+
+        String key = UUID.randomUUID().toString();
+
+        HttpResponse<String> response = postTransfer(
+                fixture.source().getId(),
+                fixture.target().getId(),
+                10_000,
+                key,
+                fixture.recipient().getEmail()
+        );
+
+        assertEquals(404, response.statusCode());
+
+        assertNoTransferEffects(
+                fixture, key, 50_000, 30_000);
+    }
+
+    @Test
+    void negativeTransferAmountReturns400() throws Exception {
+
+        TransferFixture fixture = createTransferFixture(
+                50_000, 30_000);
+
+        String key = UUID.randomUUID().toString();
+
+        HttpResponse<String> response = postTransfer(
+                fixture.source().getId(),
+                fixture.target().getId(),
+                -100,
+                key,
+                fixture.sender().getEmail()
+        );
+
+        assertEquals(400, response.statusCode());
+
+        assertNoTransferEffects(
+                fixture, key, 50_000, 30_000);
+    }
+
+    @Test
+    void missingIdempotencyKeyReturns400() throws Exception {
+
+        TransferFixture fixture = createTransferFixture(
+                50_000, 30_000);
+
+        HttpResponse<String> response = postTransfer(
+                fixture.source().getId(),
+                fixture.target().getId(),
+                10_000,
+                null,
+                fixture.sender().getEmail()
+        );
+
+        assertEquals(400, response.statusCode());
+
+        assertEquals(50_000L, balance(fixture.source().getId()));
+        assertEquals(30_000L, balance(fixture.target().getId()));
+    }
+
+    @Test
+    void unauthenticatedTransferReturns401() throws Exception {
+
+        TransferFixture fixture = createTransferFixture(
+                50_000, 30_000);
+
+        String key = UUID.randomUUID().toString();
+
+        HttpResponse<String> response = postTransfer(
+                fixture.source().getId(),
+                fixture.target().getId(),
+                10_000,
+                key,
+                null
+        );
+
+        assertEquals(401, response.statusCode());
+
+        assertNoTransferEffects(
+                fixture, key, 50_000, 30_000);
+    }
+
+    @Test
+    void duplicateKeyDoesNotExecuteSecondTransfer()
+                throws Exception {
+
+        TransferFixture fixture = createTransferFixture(
+                50_000, 30_000);
+
+        String key = UUID.randomUUID().toString();
+
+        HttpResponse<String> first = postTransfer(
+                fixture.source().getId(),
+                fixture.target().getId(),
+                10_000,
+                key,
+                fixture.sender().getEmail()
+        );
+
+        HttpResponse<String> second = postTransfer(
+                fixture.source().getId(),
+                fixture.target().getId(),
+                10_000,
+                key,
+                fixture.sender().getEmail()
+        );
+
+        assertEquals(201, first.statusCode());
+        assertEquals(409, second.statusCode());
+
+        assertEquals(40_000L, balance(fixture.source().getId()));
+        assertEquals(40_000L, balance(fixture.target().getId()));
+
+        String id = JsonPath.read(first.body(), "$.id");
+
+        assertEquals(
+                2,
+                ledgerEntryRepository
+                        .findByTransfer_Id(UUID.fromString(id))
+                        .size()
+        );
     }
 }

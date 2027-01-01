@@ -69,6 +69,8 @@ public class SecurityConfig {
 
                         .anyRequest().authenticated()
                 )
+                .csrf(csrf -> csrf
+                        .ignoringRequestMatchers("/transfers"))
 
                 .httpBasic(Customizer.withDefaults())
 
