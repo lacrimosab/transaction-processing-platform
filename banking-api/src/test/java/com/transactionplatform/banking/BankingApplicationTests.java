@@ -19,6 +19,12 @@ import com.transactionplatform.banking.entity.BankUser;
 import com.transactionplatform.banking.repository.AccountRepository;
 import com.transactionplatform.banking.repository.BankUserRepository;
 import com.jayway.jsonpath.JsonPath;
+import com.transactionplatform.banking.entity.Transfer;
+import com.transactionplatform.banking.entity.TransferStatus;
+import com.transactionplatform.banking.entity.LedgerEntry;
+import com.transactionplatform.banking.repository.TransferRepository;
+import com.transactionplatform.banking.repository.LedgerEntryRepository;
+import com.transactionplatform.banking.dto.TransferRequest;
 
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -33,6 +39,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
+import jakarta.validation.Validator;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -84,6 +91,15 @@ class BankingApplicationTests {
 
     @Autowired
     private AccountRepository accountRepository;
+
+    @Autowired
+    private TransferRepository transferRepository;
+
+    @Autowired
+    private LedgerEntryRepository ledgerEntryRepository;
+
+    @Autowired
+    private Validator validator;
 
     @LocalServerPort
     private int port;
@@ -341,4 +357,126 @@ class BankingApplicationTests {
         assertEquals(404, response.statusCode());
     }
 
+    @Test
+        void pendingTransferPersistsAndLedgerEntriesBalance() {
+
+        BankUser sender = createTestUser();
+        BankUser recipient = createTestUser();
+
+        Account source = accountRepository.save(
+                new Account(sender, 50_000)
+        );
+
+        Account target = accountRepository.save(
+                new Account(recipient, 30_000)
+        );
+
+        String key = UUID.randomUUID().toString();
+
+        Transfer transfer = transferRepository.saveAndFlush(
+                new Transfer(
+                        sender,
+                        source,
+                        target,
+                        10_000,
+                        key
+                )
+        );
+
+        Transfer storedTransfer = transferRepository
+                .findByRequestedBy_IdAndIdempotencyKey(
+                        sender.getId(),
+                        key
+                )
+                .orElseThrow();
+
+        assertEquals(transfer.getId(), storedTransfer.getId());
+        assertEquals(10_000L, storedTransfer.getAmountCents());
+        assertEquals(
+                TransferStatus.PENDING,
+                storedTransfer.getStatus()
+        );
+
+        LedgerEntry debit = LedgerEntry.debit(transfer);
+        LedgerEntry credit = LedgerEntry.credit(transfer);
+
+        assertEquals(source.getId(), debit.getAccount().getId());
+        assertEquals(target.getId(), credit.getAccount().getId());
+
+        assertEquals(-10_000L, debit.getAmountCents());
+        assertEquals(10_000L, credit.getAmountCents());
+
+        assertEquals(
+                0L,
+                debit.getAmountCents() + credit.getAmountCents()
+        );
+
+        assertTrue(
+                ledgerEntryRepository
+                        .findByTransfer_Id(transfer.getId())
+                        .isEmpty()
+        );
+    }
+
+    @Test
+        void validTransferRequestPassesValidation() {
+
+        TransferRequest request = new TransferRequest(
+                UUID.randomUUID(),
+                UUID.randomUUID(),
+                10_000L
+        );
+
+        assertTrue(validator.validate(request).isEmpty());
+    }
+
+    @Test
+        void nonPositiveTransferAmountsAreRejected() {
+
+        UUID source = UUID.randomUUID();
+        UUID target = UUID.randomUUID();
+
+        TransferRequest zeroAmount =
+                new TransferRequest(source, target, 0L);
+
+        TransferRequest negativeAmount =
+                new TransferRequest(source, target, -100L);
+
+        assertFalse(
+                validator.validate(zeroAmount).isEmpty()
+        );
+
+        assertFalse(
+                validator.validate(negativeAmount).isEmpty()
+        );
+    }
+
+    @Test
+        void missingTransferFieldsAreRejected() {
+
+        TransferRequest request = new TransferRequest(
+                null,
+                null,
+                null
+        );
+
+        assertEquals(
+                3,
+                validator.validate(request).size()
+        );
+    }
+
+    @Test
+        void sameSourceAndTargetAreRejected() {
+
+        UUID accountId = UUID.randomUUID();
+
+        TransferRequest request = new TransferRequest(
+                accountId,
+                accountId,
+                1_000L
+        );
+
+        assertFalse(validator.validate(request).isEmpty());
+    }
 }
