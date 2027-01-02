@@ -3,6 +3,7 @@ package com.transactionplatform.banking.controller;
 import com.transactionplatform.banking.dto.TransferRequest;
 import com.transactionplatform.banking.dto.TransferResponse;
 import com.transactionplatform.banking.service.TransferService;
+import com.transactionplatform.banking.service.TransferExecutionResult;
 
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 
@@ -41,14 +42,22 @@ public class TransferController {
 
             Principal principal) {
 
-        TransferResponse response = transferService.executeTransfer(
-                request,
-                idempotencyKey,
-                principal.getName()
-        );
+        TransferExecutionResult result =
+                transferService.executeTransfer(
+                        request,
+                        idempotencyKey,
+                        principal.getName()
+                );
+
+        TransferResponse response = result.response();
+
+        if (result.replayed()) {
+            return ResponseEntity.ok(response);
+        }
 
         return ResponseEntity
-                .created(URI.create("/transfers/" + response.id()))
+                .created(URI.create(
+                        "/transfers/" + response.id()))
                 .body(response);
     }
 

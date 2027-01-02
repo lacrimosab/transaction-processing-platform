@@ -4,6 +4,7 @@ import jakarta.persistence.*;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -104,7 +105,8 @@ public class Transfer {
         this.amountCents = amountCents;
         this.idempotencyKey = idempotencyKey;
         this.status = TransferStatus.PENDING;
-        this.createdAt = Instant.now();
+        this.createdAt = Instant.now()
+                .truncatedTo(ChronoUnit.MICROS);
     }
 
     public UUID getId() {

@@ -1037,7 +1037,7 @@ class BankingApplicationTests {
         );
 
         assertEquals(201, first.statusCode());
-        assertEquals(409, second.statusCode());
+        assertEquals(200, second.statusCode());
 
         assertEquals(40_000L, balance(fixture.source().getId()));
         assertEquals(40_000L, balance(fixture.target().getId()));
@@ -1050,6 +1050,14 @@ class BankingApplicationTests {
                         .findByTransfer_Id(UUID.fromString(id))
                         .size()
         );
+
+        Map<String, Object> firstBody =
+                JsonPath.parse(first.body()).read("$");
+
+        Map<String, Object> secondBody =
+                JsonPath.parse(second.body()).read("$");
+
+        assertEquals(firstBody, secondBody);
     }
 
     @Test

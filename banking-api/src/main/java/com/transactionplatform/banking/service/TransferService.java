@@ -23,9 +23,11 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.core.userdetails.UsernameNotFoundException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 
 import java.util.List;
 import java.util.UUID;
+import java.util.Optional;
 
 @Service
 public class TransferService {
@@ -47,8 +49,8 @@ public class TransferService {
         this.ledgerEntryRepository = ledgerEntryRepository;
     }
 
-    @Transactional
-    public TransferResponse executeTransfer(
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public TransferExecutionResult executeTransfer(
             TransferRequest request,
             String idempotencyKey,
             String authenticatedEmail) {
@@ -59,17 +61,26 @@ public class TransferService {
                         new UsernameNotFoundException(
                                 "Authenticated user not found"));
 
+        Optional<Transfer> existing = transferRepository
+                .findByRequestedBy_IdAndIdempotencyKey(
+                        requester.getId(),
+                        idempotencyKey
+                );
+
+        if (existing.isPresent()) {
+            return replayOrReject(existing.get(), request);
+        }
+
         UUID sourceId = request.sourceAccountId();
         UUID targetId = request.targetAccountId();
 
-        // Verify ownership before acquiring account locks.
         if (!accountRepository.existsByIdAndOwner_Email(
                 sourceId, authenticatedEmail)) {
 
             throw new AccountNotFoundException(sourceId);
-        }
+    }
 
-        // Always acquire locks in the same UUID order.
+        // Acquire account locks in deterministic UUID order.
         boolean sourceFirst = sourceId.compareTo(targetId) < 0;
 
         UUID firstId = sourceFirst ? sourceId : targetId;
@@ -88,14 +99,15 @@ public class TransferService {
             throw new AccountNotFoundException(sourceId);
         }
 
-        if (transferRepository
+        // Check again after acquiring the locks.
+        existing = transferRepository
                 .findByRequestedBy_IdAndIdempotencyKey(
                         requester.getId(),
                         idempotencyKey
-                ).isPresent()) {
+                );
 
-            throw new TransferConflictException(
-                    "Idempotency key already used");
+        if (existing.isPresent()) {
+            return replayOrReject(existing.get(), request);
         }
 
         Transfer transfer = createPendingTransfer(
@@ -116,7 +128,10 @@ public class TransferService {
 
         transfer.markCompleted();
 
-        return toResponse(transfer);
+        return new TransferExecutionResult(
+                toResponse(transfer),
+                false
+        );
     }
 
     @Transactional(readOnly = true)
@@ -189,6 +204,35 @@ public class TransferService {
                 transfer.getAmountCents(),
                 transfer.getStatus(),
                 transfer.getCreatedAt()
+        );
+    }
+
+    private TransferExecutionResult replayOrReject(
+            Transfer existing,
+            TransferRequest request) {
+
+        boolean sameSource = existing.getSourceAccount()
+                .getId()
+                .equals(request.sourceAccountId());
+
+        boolean sameTarget = existing.getTargetAccount()
+                .getId()
+                .equals(request.targetAccountId());
+
+        boolean sameAmount = existing.getAmountCents()
+                == request.amountCents();
+
+        if (!sameSource || !sameTarget || !sameAmount) {
+
+            throw new TransferConflictException(
+                    "Idempotency key already used with "
+                    + "different transfer details"
+            );
+        }
+
+        return new TransferExecutionResult(
+                toResponse(existing),
+                true
         );
     }
 }
