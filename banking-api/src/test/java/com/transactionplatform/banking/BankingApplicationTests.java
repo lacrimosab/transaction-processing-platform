@@ -374,10 +374,12 @@ class BankingApplicationTests {
     private void reportBatch(String name, BatchResult batch) {
 
         long completed = countStatus(batch, 201);
+        long replayed = countStatus(batch, 200);
         long rejected = countStatus(batch, 409);
 
         long unexpected = batch.responses().size()
                 - completed
+                - replayed
                 - rejected;
 
         double seconds = batch.elapsedNanos()
@@ -392,6 +394,7 @@ class BankingApplicationTests {
                 Requests: %d
                 Workers: %d
                 Completed: %d
+                Replayed: %d
                 Rejected: %d
                 Unexpected responses: %d
                 Elapsed: %.3f seconds
@@ -401,6 +404,7 @@ class BankingApplicationTests {
                 batch.responses().size(),
                 batch.workers(),
                 completed,
+                replayed,
                 rejected,
                 unexpected,
                 seconds,
@@ -1259,6 +1263,232 @@ class BankingApplicationTests {
         );
 
         assertBalancedCompletedTransfers(batch, amountCents);
+
+        assertAccountReconciled(fixture.source().getId());
+        assertAccountReconciled(fixture.target().getId());
+    }
+
+    @Test
+        void sameKeyWithDifferentAmountReturns409()
+                throws Exception {
+
+        TransferFixture fixture = createTransferFixture(
+                50_000, 30_000);
+
+        String key = UUID.randomUUID().toString();
+
+        HttpResponse<String> first = postTransfer(
+                fixture.source().getId(),
+                fixture.target().getId(),
+                10_000,
+                key,
+                fixture.sender().getEmail()
+        );
+
+        HttpResponse<String> second = postTransfer(
+                fixture.source().getId(),
+                fixture.target().getId(),
+                20_000,
+                key,
+                fixture.sender().getEmail()
+        );
+
+        assertEquals(201, first.statusCode());
+        assertEquals(409, second.statusCode());
+
+        assertEquals(40_000L, balance(fixture.source().getId()));
+        assertEquals(40_000L, balance(fixture.target().getId()));
+
+        String id = JsonPath.read(first.body(), "$.id");
+
+        assertEquals(
+                2,
+                ledgerEntryRepository
+                        .findByTransfer_Id(UUID.fromString(id))
+                        .size()
+        );
+    }
+
+    @Test
+        void concurrentIdenticalRequestsCommitOnlyOneTransfer()
+                throws Exception {
+
+        TransferFixture fixture = createTransferFixture(
+                50_000, 30_000);
+
+        String key = UUID.randomUUID().toString();
+
+        List<Callable<HttpResponse<String>>> requests =
+                new ArrayList<>();
+
+        for (int i = 0; i < 20; i++) {
+
+                requests.add(() -> postTransfer(
+                        fixture.source().getId(),
+                        fixture.target().getId(),
+                        10_000,
+                        key,
+                        fixture.sender().getEmail()
+                ));
+        }
+
+        BatchResult batch = runConcurrently(requests, 10);
+
+        reportBatch("Concurrent idempotent requests", batch);
+
+        assertEquals(1L, countStatus(batch, 201));
+        assertEquals(19L, countStatus(batch, 200));
+
+        String originalId = JsonPath.read(
+                batch.responses().getFirst().body(),
+                "$.id"
+        );
+
+        for (HttpResponse<String> response : batch.responses()) {
+
+                String returnedId = JsonPath.read(
+                        response.body(),
+                        "$.id"
+                );
+
+                assertEquals(originalId, returnedId);
+        }
+
+        assertEquals(40_000L, balance(fixture.source().getId()));
+        assertEquals(40_000L, balance(fixture.target().getId()));
+
+        assertEquals(
+                2,
+                ledgerEntryRepository
+                        .findByTransfer_Id(UUID.fromString(originalId))
+                        .size()
+        );
+
+        Long storedTransfers = jdbcTemplate.queryForObject(
+                """
+                SELECT COUNT(*)
+                FROM banking.transfers
+                WHERE requested_by = ?
+                AND idempotency_key = ?
+                """,
+                Long.class,
+                fixture.sender().getId(),
+                key
+        );
+
+        assertEquals(1L, storedTransfers.longValue());
+
+        assertAccountReconciled(fixture.source().getId());
+        assertAccountReconciled(fixture.target().getId());
+    }
+
+    @Test
+        void concurrentConflictingRequestsWithSameKey()
+                throws Exception {
+
+        BankUser sender = createTestUser();
+        BankUser recipient = createTestUser();
+
+        Account sourceA = accountRepository.save(
+                new Account(sender, 10_000)
+        );
+
+        Account sourceB = accountRepository.save(
+                new Account(sender, 10_000)
+        );
+
+        Account targetA = accountRepository.save(
+                new Account(recipient, 0)
+        );
+
+        Account targetB = accountRepository.save(
+                new Account(recipient, 0)
+        );
+
+        String key = UUID.randomUUID().toString();
+
+        List<Callable<HttpResponse<String>>> requests =
+                List.of(
+
+                        () -> postTransfer(
+                                sourceA.getId(),
+                                targetA.getId(),
+                                1_000,
+                                key,
+                                sender.getEmail()
+                        ),
+
+                        () -> postTransfer(
+                                sourceB.getId(),
+                                targetB.getId(),
+                                1_000,
+                                key,
+                                sender.getEmail()
+                        )
+                );
+
+        BatchResult batch = runConcurrently(requests, 2);
+
+        reportBatch("Conflicting idempotency keys", batch);
+
+        assertEquals(1L, countStatus(batch, 201));
+        assertEquals(1L, countStatus(batch, 409));
+
+        assertEquals(
+                19_000L,
+                balance(sourceA.getId())
+                        + balance(sourceB.getId())
+        );
+
+        assertEquals(
+                1_000L,
+                balance(targetA.getId())
+                        + balance(targetB.getId())
+        );
+
+        assertBalancedCompletedTransfers(batch, 1_000);
+
+        assertAccountReconciled(sourceA.getId());
+        assertAccountReconciled(sourceB.getId());
+        assertAccountReconciled(targetA.getId());
+        assertAccountReconciled(targetB.getId());
+    }
+
+    @Test
+        void idempotencyKeysAreScopedToUsers()
+                throws Exception {
+
+        TransferFixture fixture = createTransferFixture(
+                50_000, 30_000);
+
+        String key = UUID.randomUUID().toString();
+
+        HttpResponse<String> first = postTransfer(
+                fixture.source().getId(),
+                fixture.target().getId(),
+                10_000,
+                key,
+                fixture.sender().getEmail()
+        );
+
+        HttpResponse<String> second = postTransfer(
+                fixture.target().getId(),
+                fixture.source().getId(),
+                10_000,
+                key,
+                fixture.recipient().getEmail()
+        );
+
+        assertEquals(201, first.statusCode());
+        assertEquals(201, second.statusCode());
+
+        String firstId = JsonPath.read(first.body(), "$.id");
+        String secondId = JsonPath.read(second.body(), "$.id");
+
+        assertNotEquals(firstId, secondId);
+
+        assertEquals(50_000L, balance(fixture.source().getId()));
+        assertEquals(30_000L, balance(fixture.target().getId()));
 
         assertAccountReconciled(fixture.source().getId());
         assertAccountReconciled(fixture.target().getId());
