@@ -1493,4 +1493,112 @@ class BankingApplicationTests {
         assertAccountReconciled(fixture.source().getId());
         assertAccountReconciled(fixture.target().getId());
     }
+
+    @Test
+        void accountHistoryReturnsDebitAndCreditEntries()
+                throws Exception {
+
+        TransferFixture fixture = createTransferFixture(
+                50_000, 30_000);
+
+        HttpResponse<String> transfer = postTransfer(
+                fixture.source().getId(),
+                fixture.target().getId(),
+                10_000,
+                UUID.randomUUID().toString(),
+                fixture.sender().getEmail()
+        );
+
+        assertEquals(201, transfer.statusCode());
+
+        String transferId = JsonPath.read(
+                transfer.body(), "$.id");
+
+        HttpResponse<String> senderHistory = get(
+                "/accounts/" + fixture.source().getId()
+                        + "/transactions",
+                fixture.sender().getEmail(),
+                TEST_USER_PASSWORD
+        );
+
+        HttpResponse<String> recipientHistory = get(
+                "/accounts/" + fixture.target().getId()
+                        + "/transactions",
+                fixture.recipient().getEmail(),
+                TEST_USER_PASSWORD
+        );
+
+        assertEquals(200, senderHistory.statusCode());
+        assertEquals(200, recipientHistory.statusCode());
+
+        List<Map<String, Object>> senderEntries =
+                JsonPath.parse(senderHistory.body()).read("$");
+
+        List<Map<String, Object>> recipientEntries =
+                JsonPath.parse(recipientHistory.body()).read("$");
+
+        assertEquals(1, senderEntries.size());
+        assertEquals(1, recipientEntries.size());
+
+        assertEquals(
+                transferId,
+                senderEntries.getFirst().get("transferId")
+        );
+
+        assertEquals(
+                transferId,
+                recipientEntries.getFirst().get("transferId")
+        );
+
+        assertEquals(
+                -10_000L,
+                ((Number) senderEntries.getFirst()
+                        .get("amountCents")).longValue()
+        );
+
+        assertEquals(
+                10_000L,
+                ((Number) recipientEntries.getFirst()
+                        .get("amountCents")).longValue()
+        );
+    }
+
+    @Test
+        void userCannotReadAnotherUsersTransactionHistory()
+                throws Exception {
+
+        TransferFixture fixture = createTransferFixture(
+                50_000, 30_000);
+
+        HttpResponse<String> response = get(
+                "/accounts/" + fixture.source().getId()
+                        + "/transactions",
+                fixture.recipient().getEmail(),
+                TEST_USER_PASSWORD
+        );
+
+        assertEquals(404, response.statusCode());
+    }
+
+    @Test
+        void accountWithoutTransfersReturnsEmptyHistory()
+                throws Exception {
+
+        TransferFixture fixture = createTransferFixture(
+                50_000, 30_000);
+
+        HttpResponse<String> response = get(
+                "/accounts/" + fixture.source().getId()
+                        + "/transactions",
+                fixture.sender().getEmail(),
+                TEST_USER_PASSWORD
+        );
+
+        assertEquals(200, response.statusCode());
+
+        List<?> entries =
+                JsonPath.parse(response.body()).read("$");
+
+        assertTrue(entries.isEmpty());
+    }
 }
