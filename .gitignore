@@ -1,3 +1,11 @@
 .env
 .env.*
 !.env.example
+
+# Python
+__pycache__/
+.pytest_cache/
+
+/intelligence-api/.venv/
+/intelligence-api/data/
+/intelligence-api/artifacts/
