@@ -1,0 +1,84 @@
+{
+  "source": "https://www.kaggle.com/datasets/ealaxi/paysim1",
+  "dataset_sha256": "16910f90577b0d981bf8ff289714510bb89bc71bff7d3f220f024e287e4eea6b",
+  "filtering": {
+    "raw_rows": 6362620,
+    "raw_frauds": 8213,
+    "transfer_rows": 532909,
+    "transfer_frauds": 4097,
+    "valid_rows": 532909,
+    "valid_frauds": 4097,
+    "eligible_rows": 25397,
+    "eligible_frauds": 4092,
+    "ineligible_rows": 507512,
+    "ineligible_frauds": 5
+  },
+  "features": [
+    "amount",
+    "source_balance",
+    "target_balance",
+    "relative_amount"
+  ],
+  "train_end_step": 325,
+  "validation_end_step": 379,
+  "near_balance_draining": {
+    "legitimate_percentage": 0.9153,
+    "fraudulent_percentage": 96.3587
+  },
+  "splits": {
+    "train": {
+      "all_transfers": {
+        "rows": 374183,
+        "frauds": 1822,
+        "legitimate": 372361,
+        "fraud_percentage": 0.4869,
+        "first_step": 1,
+        "last_step": 325
+      },
+      "eligible_transfers": {
+        "rows": 17515,
+        "frauds": 1817,
+        "legitimate": 15698,
+        "fraud_percentage": 10.374,
+        "first_step": 1,
+        "last_step": 325
+      }
+    },
+    "validation": {
+      "all_transfers": {
+        "rows": 81749,
+        "frauds": 280,
+        "legitimate": 81469,
+        "fraud_percentage": 0.3425,
+        "first_step": 326,
+        "last_step": 379
+      },
+      "eligible_transfers": {
+        "rows": 2829,
+        "frauds": 280,
+        "legitimate": 2549,
+        "fraud_percentage": 9.8975,
+        "first_step": 326,
+        "last_step": 379
+      }
+    },
+    "test": {
+      "all_transfers": {
+        "rows": 76977,
+        "frauds": 1995,
+        "legitimate": 74982,
+        "fraud_percentage": 2.5917,
+        "first_step": 380,
+        "last_step": 743
+      },
+      "eligible_transfers": {
+        "rows": 5053,
+        "frauds": 1995,
+        "legitimate": 3058,
+        "fraud_percentage": 39.4815,
+        "first_step": 380,
+        "last_step": 743
+      }
+    }
+  }
+}
